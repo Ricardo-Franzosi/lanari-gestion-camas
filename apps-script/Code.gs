@@ -598,11 +598,30 @@ function construirRecRech_(opsV, guardiaV, libroV) {
   // Hoja de rechazos de guardia
   const hi = guardiaV.findIndex(r => r.some(v => /categor[ií]a de motivo/i.test(String(v))));
   const gh = hi >= 0 ? guardiaV[hi].map(String) : []; const gc = re => gh.findIndex(h => re.test(h));
-  const G = hi < 0 ? [] : guardiaV.slice(hi + 1).filter(r => r[gc(/^N°/)] !== '' && r[gc(/^N°/)] != null).map(r => {
+  const G = hi < 0 ? [] : guardiaV.slice(hi + 1).filter(r => r[gc(/^N°/)] !== '' && r[gc(/^N°/)] != null && !/^(?:anul|cancelaci)/i.test(String(r[gc(/^Tipo/i)] || '').trim())).map(r => {
     let f = String(r[gc(/^Fecha/i)] || ''); const m = f.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) f = m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
     const bRaw = String(r[gc(/benef/i)] || '').replace(/[^0-9/]/g, '');
     const nb = bRaw.includes('/') ? bRaw.split('/')[0] : (bRaw.length >= 13 ? bRaw.slice(0, -2) : bRaw);
-    return { n: String(r[gc(/^N°/)]), fecha: f.slice(0, 10), pac: String(r[gc(/^Paciente/i)] || ''), ben: z(nb), motivo: String(r[gc(/^Motivo del/i)] || ''), estado: String(r[gc(/^Estado/i)] || ''), vig: /^vigente$/i.test(String(r[gc(/^Estado/i)] || '').trim()) };
+    return { n: String(r[gc(/^N°/)]), fecha: f.slice(0, 10), pac: String(r[gc(/^Paciente/i)] || ''), dni: String(r[gc(/^DNI/i)] || '').replace(/\D/g, ''), benCompleto: bRaw.replace(/\D/g, ''), ben: z(nb), motivo: String(r[gc(/^Motivo del/i)] || ''), estado: String(r[gc(/^Estado/i)] || ''), vig: /^vigente$/i.test(String(r[gc(/^Estado/i)] || '').trim()) };
+  });
+  // No asociar dos veces los reenvíos del mismo paciente/día. El nombre
+  // completo solo se usa si no hay un identificador común comparable.
+  const nombreG = v => { const t = String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim().split(/\s+/).filter(Boolean); return t.length >= 2 ? t.sort().join(' ') : ''; };
+  const idG = (v, lo, hi) => v.length >= lo && v.length <= hi ? v : '';
+  const mismoG = (a, b) => {
+    const ad = idG(a.dni, 6, 9), bd = idG(b.dni, 6, 9);
+    if (ad && bd) return ad === bd;
+    const ab = idG(a.benCompleto, 9, 17), bb = idG(b.benCompleto, 9, 17);
+    if (ab && bb) return ab === bb;
+    const an = nombreG(a.pac), bn = nombreG(b.pac);
+    return !!an && an === bn;
+  };
+  const vistosG = {};
+  G.forEach(g => {
+    if (!g.vig) return;
+    const prev = vistosG[g.fecha] || (vistosG[g.fecha] = []);
+    if (prev.some(p => mismoG(p, g))) { g.vig = false; g.estado = 'Duplicado'; }
+    else prev.push(g);
   });
   const LBh = (libroV[0] || []).map(String); const lc = k => LBh.indexOf(k);
   const LB = libroV.slice(1).filter(r => r[lc('mes')]).map(r => ({ fecha: String(r[lc('fecha')]).slice(0, 10), mes: String(r[lc('mes')]).slice(0, 7), pac: String(r[lc('paciente')] || ''),

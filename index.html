@@ -493,7 +493,7 @@ const L = (() => {
     const hi = rows.findIndex(r => (r || []).some(v => strip(v) === 'CATEGORIA DE MOTIVO'));
     if (hi < 0) return null;
     const h = rows[hi].map(norm);
-    const I = { n: col(h, 'N°'), f: col(h, 'FECHA'), hora: col(h, 'HORA'), mes: col(h, 'MES'), pac: col(h, 'PACIENTE'), dni: col(h, 'DNI'),
+    const I = { n: col(h, 'N°'), f: col(h, 'FECHA'), hora: col(h, 'HORA'), mes: col(h, 'MES'), pac: col(h, 'PACIENTE'), dni: col(h, 'DNI'), ben: col(h, 'BENEFICIO'),
       tipo: col(h, 'TIPO'), cat: col(h, 'CATEGORIA'), mot: col(h, 'MOTIVO DEL'), dx: col(h, 'DIAGNOSTICO'), donde: col(h, 'DONDE'), est: col(h, 'ESTADO'), obs: col(h, 'OBSERVACION') };
     const out = [];
     rows.slice(hi + 1).forEach(r => {
@@ -515,17 +515,34 @@ const L = (() => {
       if ((/lanari/i.test(donde) || /^guardia externa\b|instituto a\.?\s*$/i.test(donde)) && !/^(hospital|ambulancia)/i.test(donde)) donde = 'Guardia Lanari';
       // Cualquier ambulancia (empresa y móvil que sea) es una ambulancia externa
       if (/^ambulancia/i.test(donde)) donde = 'Ambulancia externa';
-      out.push({ n: norm(r[I.n]), fecha: f, mes: mes || (f ? f.getMonth() + 1 : null), hora: hm ? +hm[1] : null, paciente: norm(r[I.pac]), dni: norm(r[I.dni]).replace(/\D/g, ''),
+      out.push({ n: norm(r[I.n]), fecha: f, mes: mes || (f ? f.getMonth() + 1 : null), hora: hm ? +hm[1] : null, paciente: norm(r[I.pac]), dni: norm(r[I.dni]).replace(/\D/g, ''), ben: norm(r[I.ben]),
         tipo: norm(r[I.tipo]), cat: norm(r[I.cat]) || 'No especificado', motivo: norm(r[I.mot]), dx: norm(r[I.dx]) || 'No consignado', donde,
         origen: !donde ? 'No consignado' : donde === 'Ambulancia externa' ? 'Ambulancia externa' : donde === 'Guardia Lanari' ? 'Guardia Lanari' : /^(hospital|sanatorio|instituto|cl[ií]nica|centro)|\bhtal\b|corporaci[oó]n m[eé]dica/i.test(donde) ? 'Otro hospital / institución' : /domicilio/i.test(donde) ? 'Domicilio' : 'Otro',
-        dondeRaw, vigente: !/anulad/i.test(norm(r[I.est])), estado: norm(r[I.est]), obs: norm(r[I.obs]) });
+        dondeRaw, avisoAnulacion: /^(?:anul|cancelaci)/i.test(strip(r[I.tipo])), estado: norm(r[I.est]), obs: norm(r[I.obs]) });
     });
-    // Mismo paciente y misma fecha = el mail o la ficha se envió dos veces: cuenta una sola vez (se conserva el primero)
-    const pacKey = r => r.dni ? 'd' + String(r.dni).replace(/\D/g, '') : 'p' + String(r.paciente || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]/g, '');
-    const vistos = new Set();
-    out.filter(r => r.vigente && (r.dni || r.paciente) && r.fecha).sort((a, b) => a.fecha - b.fecha || (a.hora ?? 99) - (b.hora ?? 99)).forEach(r => {
-      const k = pacKey(r) + '|' + r.fecha.getFullYear() + '-' + r.fecha.getMonth() + '-' + r.fecha.getDate();
-      if (vistos.has(k)) { r.duplicado = true; r.vigente = false; } else vistos.add(k);
+    // Un aviso de anulación nunca es un rechazo. Los casos sin confirmar quedan
+    // visibles como pendientes de revisión, no en el total de rechazos vigentes.
+    const id = (v, min, max) => { const d = norm(v).replace(/\D/g, ''); return d.length >= min && d.length <= max ? d : ''; };
+    const nom = v => { const t = strip(v).replace(/[^A-Z]+/g, ' ').trim().split(/\s+/).filter(Boolean); return t.length >= 2 ? t.sort().join(' ') : ''; };
+    const mismaPersona = (a, b) => {
+      const ad = id(a.dni, 6, 9), bd = id(b.dni, 6, 9);
+      if (ad && bd) return ad === bd;
+      const ab = id(a.ben, 9, 17), bb = id(b.ben, 9, 17);
+      if (ab && bb) return ab === bb;
+      const an = nom(a.paciente), bn = nom(b.paciente);
+      return !!an && an === bn;
+    };
+    const vistos = new Map();
+    out.forEach(r => {
+      r.anulado = !r.avisoAnulacion && /^(?:ANULAD|CANCELAD)/.test(strip(r.estado));
+      r.duplicado = !r.avisoAnulacion && /^DUPLICAD/.test(strip(r.estado));
+      r.pendiente = !r.avisoAnulacion && !r.anulado && !r.duplicado && strip(r.estado) !== 'VIGENTE';
+      r.vigente = !r.avisoAnulacion && !r.anulado && !r.duplicado && !r.pendiente && !!r.fecha;
+    });
+    out.filter(r => r.vigente).sort((a, b) => a.fecha - b.fecha || (a.hora ?? 99) - (b.hora ?? 99)).forEach(r => {
+      const k = dayKey(r.fecha), prev = vistos.get(k) || [];
+      if (prev.some(p => mismaPersona(p, r))) { r.duplicado = true; r.vigente = false; }
+      else { prev.push(r); vistos.set(k, prev); }
     });
     return out;
   }
@@ -903,7 +920,7 @@ const L = (() => {
       camilleros: parseCamilleros(findSheet(book, 'CAMILLEROS') || []), sexo: parseSexo(findSheet(book, 'CAMAS') || []), estadisticas: parseEstadisticas(book), rechazos: parseRechazos(findSheet(book, 'RECHAZOS') || findSheet(book, 'Rechazos') || []), hojas: Object.keys(book),
     };
   }
-  return { parseTextExport, parseCSV, analizar, parseEstadisticas, parseTablasHoja, nombreEspecialidad, SECTORES, fmt, dayKey, fechaDMA, fechaMDA };
+  return { parseTextExport, parseCSV, analizar, parseRechazos, parseEstadisticas, parseTablasHoja, nombreEspecialidad, SECTORES, fmt, dayKey, fechaDMA, fechaMDA };
 })();
 if (typeof module !== 'undefined') module.exports = L;
 
@@ -1317,7 +1334,9 @@ function vRech() { if (!FACT && API && SES && !factError) setTimeout(cargarFact,
 function vRech0() {
   const R = DATA.rechazos;
   if (!R) return `<div class="state"><h2>Sin datos de rechazos</h2><p>No encontré la pestaña de rechazos (con la columna “Categoría de motivo”) en los datos cargados.</p></div>`;
-  const vig = R.filter(r => r.vigente), dup = R.filter(r => r.duplicado).length, anul = R.length - vig.length - dup, aRev = R.filter(r => /revisar/i.test(r.estado)).length;
+  const vig = R.filter(r => r.vigente), dup = R.filter(r => r.duplicado).length, anul = R.filter(r => r.anulado).length;
+  const avisos = R.filter(r => r.avisoAnulacion).length, avisoRev = R.filter(r => r.avisoAnulacion && /revisar/i.test(r.estado)).length;
+  const aRev = R.filter(r => r.pendiente || (!r.vigente && !r.anulado && !r.duplicado && !r.avisoAnulacion)).length;
   const per = vig.filter(r => RF.mes === 'all' || r.mes === +RF.mes);
   const sel = per.filter(r => RF.cat === 'all' || r.cat === RF.cat);
   const fc = per.filter(r => r.cat === 'Falta de camas');
@@ -1345,12 +1364,17 @@ function vRech0() {
   const valPer = [...epiSet].reduce((s, e) => s + e.costo, 0);
   const selSet = new Set(); if (FACT) sel.forEach(r => { const e = FACT.porNro[r.n]; if (e) selSet.add(e); });
   const valSel = [...selSet].reduce((s, e) => s + e.costo, 0);
+  // FAC_LIQ mide liquidaciones, no la cohorte de rechazos. Nunca sumar a las OP asociadas.
+  const lq = FACT ? FACT.liq.filter(r => /^2026-\d{2}$/.test(r.per) && (RF.mes === 'all' || +r.per.slice(5, 7) === +RF.mes)) : [];
+  const lqPers = [...new Set(lq.map(r => r.per))].sort();
+  const lqCorte = lqPers.length ? (RF.mes === 'all' ? lqPers[0].slice(5) + '–' + lqPers[lqPers.length - 1].slice(5) + '/2026' : lqPers[0].slice(5) + '/2026') : '';
+  const lqMonto = g => lq.some(r => r.grupo === g) ? -lq.filter(r => r.grupo === g).reduce((n, r) => n + r.imp, 0) : null;
   const celdaVal = r => { if (!FACT) return `<td class="num" style="color:var(--muted)">${factCargando ? '…' : '—'}</td>`; const e = FACT.porNro[r.n];
     if (e) return `<td class="num" title="${esc(e.prest)} · ${e.meses} mes(es) · OP ${esc(e.ops)}"><b>${fmtN(e.costo)}</b>${e.meses > 1 ? `<br><span style="font-size:11px;color:var(--muted)">${e.meses} meses</span>` : ''}</td>`;
     const s = FACT.sinNro[r.n]; return `<td class="num" style="color:var(--muted)" title="${esc(s ? s.nota : '')}">—</td>`; };
   return `<div class="rfil"><b>Período:</b>
       <select id="rfMes"><option value="all">Todo el año</option>${meses.map(m => `<option value="${m}" ${+RF.mes === m ? 'selected' : ''}>${MESES[m - 1]}</option>`).join('')}</select>
-      <span class="note" style="margin:0">Estadísticas sobre rechazos <b>vigentes</b> (se excluyen ${anul} anulados${dup ? ` y ${dup} duplicados: mismo paciente y misma fecha, cuentan una vez` : ''}). Fuente: mails de guardia, cargados automáticamente cada día a las 7:00.${aRev ? ` <span class="tag w">${aRev} a revisar en la planilla</span>` : ''}</span></div>
+      <span class="note" style="margin:0">Estadísticas sobre rechazos <b>vigentes</b> (se excluyen ${anul} originales anulados, ${avisos} avisos de anulación y ${dup} duplicados del mismo día). Fuente: mails de guardia, cargados automáticamente cada día a las 7:00.${aRev || avisoRev ? ` <span class="tag w">${aRev} rechazos y ${avisoRev} anulaciones pendientes de revisión (no incluidos)</span>` : ''}</span></div>
     <div class="kpis">
       <div class="kpi"><b>${per.length}</b><span>Rechazos vigentes · ${esc(perLbl)}</span></div>
       <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${per.length ? Math.round(fc.length / per.length * 100) : 0}%</b><span>Por falta de camas (${fc.length})</span></div>
@@ -1358,7 +1382,9 @@ function vRech0() {
       <div class="kpi"><b>${RF.mes === 'all' ? (vig.length / Math.max(1, meses.length)).toFixed(1) : (per.length / 30 * 7).toFixed(1)}</b><span>${RF.mes === 'all' ? 'Promedio por mes' : 'Promedio por semana'}</span></div>
       ${RF.mes === 'all' && ult ? `<div class="kpi"><b>${ult.total}</b><span>${MESES[ult.m - 1]} (mes en curso)${prev ? ' · ' + MESES[prev.m - 1] + ': ' + prev.total : ''}</span></div>` : ''}
       <div class="kpi"><b>${reps.length}</b><span>Pacientes rechazados más de una vez</span></div>
-      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? fmtMM(valPer) : (factCargando ? '…' : '—')}</b><span>Recuperado por PAMI por estos rechazos (${epiSet.size} internaciones en otro prestador)</span></div>
+      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (epiSet.size ? fmtMM(valPer) : 'Pendiente') : (factCargando ? '…' : '—')}</b><span>Recuperos + cargo asociados a rechazos del período (${epiSet.size ? epiSet.size + ' episodios conciliados' : 'sin OP conciliadas al corte'}; no es el total liquidado)</span></div>
+      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (lqMonto('Débito por recuperos') == null ? 'Sin dato' : fmtMM(lqMonto('Débito por recuperos'))) : (factCargando ? '…' : '—')}</b><span>Débitos por recuperos liquidados por PAMI · ${esc(lqCorte || 'período sin dato publicado')} (todos los casos)</span></div>
+      <div class="kpi"><b>${FACT ? (lqMonto('Cargo adm. por rechazo') == null ? 'Sin dato' : fmtMM(lqMonto('Cargo adm. por rechazo'))) : (factCargando ? '…' : '—')}</b><span>Cargos administrativos liquidados · ${esc(lqCorte || 'período sin dato publicado')} (todos los casos)</span></div>
     </div>
     <div class="card"><h2>Rechazos vigentes por mes</h2><div class="sub">Tocá un mes para filtrar todo el tablero.
       <span class="sw" style="background:#7f1d1d"></span>Falta de camas en UTI<span class="sw" style="background:#e07a6e"></span>Falta de camas (sala / institución / guardia)<span class="sw" style="background:#c9cfcb"></span>Otros motivos</div>
@@ -1380,11 +1406,11 @@ function vRech0() {
         <table><tr><th>Paciente</th><th class="num">Rechazos</th><th>Fechas</th><th>Motivos</th></tr>${reps.map(([k, n]) => { const xs = per.filter(r => (r.dni || r.paciente) === k); const p = pacOf(k);
           return `<tr><td>${nm(p.paciente, p.dni)}</td><td class="num"><b>${n}</b></td><td>${[...new Set(xs.slice().sort((a, b) => (a.fecha || 0) - (b.fecha || 0)).map(r => F(r.fecha).slice(0, 5)))].join(', ')}</td><td>${[...new Set(xs.map(r => r.motivo))].map(esc).join('; ')}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">Ninguno.</td></tr>'}</table></div></div>
     </div>
-    <div class="card"><h2>Detalle de rechazos</h2><div class="rfil" style="margin:6px 0 8px"><b>Motivo:</b><select id="rfCat"><option value="all">Todos</option>${countBy(per, r => r.cat).map(([c]) => `<option ${RF.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><span class="note" style="margin:0">${sel.length} rechazos${FACT ? ' · recuperado por PAMI: ' + fmtM(valSel) : ''}</span></div>
+    <div class="card"><h2>Detalle de rechazos</h2><div class="rfil" style="margin:6px 0 8px"><b>Motivo:</b><select id="rfCat"><option value="all">Todos</option>${countBy(per, r => r.cat).map(([c]) => `<option ${RF.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><span class="note" style="margin:0">${sel.length} rechazos${FACT ? (selSet.size ? ' · recuperos + cargos asociados: ' + fmtM(valSel) : ' · asociación a OP pendiente al corte') : ''}</span></div>
       <div class="tw"><table><tr><th>Fecha</th><th>Hora</th><th>Paciente</th><th>Tipo</th><th>Motivo</th><th>Diagnóstico</th><th>Dónde aguardaba</th><th class="num">$ recupero PAMI</th></tr>
       ${sel.slice().sort((a, b) => (b.fecha || 0) - (a.fecha || 0)).map(r => `<tr><td>${F(r.fecha)}</td><td class="mono">${r.hora != null ? String(r.hora).padStart(2, '0') + 'h' : ''}</td><td>${nm(r.paciente, r.dni)}</td><td>${esc(r.tipo.replace('Rechazo ', '').replace(/^./, c => c.toUpperCase()))}</td>
         <td><span class="tag" style="background:${catCol(r.cat)}22;color:${catCol(r.cat)}">${esc(r.cat)}</span><br><span style="color:var(--muted);font-size:12px">${esc(r.motivo)}</span></td><td>${esc(r.dx)}</td><td>${esc(r.dondeRaw || '—')}</td>${celdaVal(r)}</tr>`).join('')}</table></div>
-      <p class="note">$ recupero PAMI: lo que PAMI le recupera al Lanari por la internación del paciente en otro prestador (OP del mes y, si la internación siguió, las OP de los meses siguientes) + cargo administrativo. Detalle en Facturación PAMI → Recuperos y rechazos.</p></div>`;
+      <p class="note">$ recupero PAMI por rechazo: OP vinculadas a episodios identificados (pueden incluir meses posteriores) + cargo administrativo; “—” indica asociación pendiente, no monto cero. Por separado, los débitos y cargos liquidados corresponden al período de liquidación FAC_LIQ y pueden referir a otras cohortes; no sumarlos a los valores asociados. Detalle en Facturación PAMI → Recuperos y rechazos.</p></div>`;
 }
 function bindRech() {
   const m = $('#rfMes'); if (m) m.onchange = () => { RF.mes = m.value; RF.cat = 'all'; render(); };
@@ -1419,14 +1445,11 @@ function construirRecRech_(opsV, guardiaV, libroV) {
     if (!c) { const ks = keys.filter(k => ed1(k, nb)); if (ks.length === 1) c = byB[ks[0]]; }
     if (!c || !ym) return []; const m = ymI(ym); return c.filter(o => Math.abs(ymI(o.per) - m) <= 1);
   };
-  // Hoja de rechazos de guardia
-  const hi = guardiaV.findIndex(r => r.some(v => /categor[ií]a de motivo/i.test(String(v))));
-  const gh = hi >= 0 ? guardiaV[hi].map(String) : []; const gc = re => gh.findIndex(h => re.test(h));
-  const G = hi < 0 ? [] : guardiaV.slice(hi + 1).filter(r => r[gc(/^N°/)] !== '' && r[gc(/^N°/)] != null).map(r => {
-    let f = String(r[gc(/^Fecha/i)] || ''); const m = f.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) f = m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
-    const bRaw = String(r[gc(/benef/i)] || '').replace(/[^0-9/]/g, '');
+  // Reutilizar exactamente el mismo criterio de vigencia/duplicación del tablero.
+  const G = (L.parseRechazos(guardiaV) || []).filter(r => !r.avisoAnulacion && !r.duplicado).map(r => {
+    const bRaw = r.ben.replace(/[^0-9/]/g, '');
     const nb = bRaw.includes('/') ? bRaw.split('/')[0] : (bRaw.length >= 13 ? bRaw.slice(0, -2) : bRaw);
-    return { n: String(r[gc(/^N°/)]), fecha: f.slice(0, 10), pac: String(r[gc(/^Paciente/i)] || ''), ben: z(nb), motivo: String(r[gc(/^Motivo del/i)] || ''), estado: String(r[gc(/^Estado/i)] || ''), vig: /^vigente$/i.test(String(r[gc(/^Estado/i)] || '').trim()) };
+    return { n: r.n, fecha: L.dayKey(r.fecha), pac: r.paciente, ben: z(nb), motivo: r.motivo, estado: r.estado, vig: r.vigente };
   });
   const LBh = (libroV[0] || []).map(String); const lc = k => LBh.indexOf(k);
   const LB = libroV.slice(1).filter(r => r[lc('mes')]).map(r => ({ fecha: String(r[lc('fecha')]).slice(0, 10), mes: String(r[lc('mes')]).slice(0, 7), pac: String(r[lc('paciente')] || ''),

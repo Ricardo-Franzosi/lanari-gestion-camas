@@ -28,8 +28,10 @@ Las fotos de las responsables de cada área no están en el repositorio: el serv
 - La tabla vive en la hoja **“Rechazos guardia Lanari”**, en la cuenta institucional franzosi.ricardo@lanari.uba.ar, compartida **en modo lectura** con la cuenta que publica el panel.
 - El script [`apps-script/Rechazos.gs`](apps-script/Rechazos.gs) corre ahí **todos los días a las 7:00**:
   - lee los mails de `guardia@lanari.uba.ar` que dicen “rechazo” y agrega una fila por rechazo;
-  - aplica las anulaciones marcando el rechazo original como “Anulado”;
-  - lo que no puede interpretar lo deja como **“A revisar”**, para corregirlo a mano en la hoja.
+  - aplica las anulaciones marcando el rechazo original como “Anulado” cuando el hilo, identificador o nombre/día permite un vínculo inequívoco; conserva avisos y trazas sin contarlos como rechazos;
+  - los avisos y originales ambiguos quedan **“A revisar”** (no computables en los indicadores) y los avisos pendientes se reintentan cada día;
+  - para el mismo paciente y día deduplica por DNI, beneficio completo o nombre completo sin contradicción de identificadores. Nunca identifica duplicados solo por apellido.
+- Después de actualizar el código institucional, ejecutar `probarLogicaRechazos()` (pruebas sintéticas, sin cambios en Gmail/Sheets). Guardar el script sin reinstalar ni reimportar la base: el disparador existente usa el código guardado.
 - No toca la bandeja: no marca como leído ni etiqueta. Los mails procesados quedan registrados en la pestaña PROCESADOS.
 - Solo lee el **texto del mail**, no los PDF adjuntos.
 - La base histórica (enero a noviembre de 2026) se importó del archivo depurado.
@@ -42,7 +44,7 @@ Pestaña **Facturación PAMI** (responsable de supervisar los procesos administr
 2. **Especialidades**: aporte de cada especialidad (agrupa los módulos; p. ej. Hemodinamia = 208 + 209 + 210), ranking por facturación e indicadores (participación, promedio mensual, variación 2026 vs 2025, demora prestación→liquidación, mes pico).
 3. **Recuperos**: cada rechazo (conformado o de oficio) con su valor en $ según las OP de recupero de PAMI, prestador, meses de internación; y los recuperos mensuales de laboratorio (módulos 5, 34 y 17).
 
-La pestaña **Rechazos** muestra además el $ recuperado por PAMI de cada rechazo de guardia.
+La pestaña **Rechazos** distingue los pesos de OP conciliadas con episodios de la cohorte seleccionada de los débitos por recuperos y cargos administrativos efectivamente registrados en FAC_LIQ por mes de liquidación. No se suman esos universos. Ausencia de OP conciliada o liquidación todavía no publicada se muestra como pendiente / sin dato, no como cero.
 
 Los datos **no están en este repositorio**: viven en la carpeta privada de Drive "Facturación PAMI Lanari (privado)" del dueño del script y se entregan solo con sesión iniciada.
 
