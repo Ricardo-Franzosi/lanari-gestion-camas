@@ -1054,7 +1054,7 @@ function setUserUI() {
 }
 $('#btnRefresh').onclick = () => { ESTAD = null; estError = ''; FACT = null; factError = ''; fetchData(true); };
 $('#btnOut').onclick = async () => {
-  document.body.classList.remove('auth'); const t = SES && SES.token; SES = null; saveSes(); DATA = null; ESTAD = null; FACT = null; ADMIN = false; clearTimeout(refreshTimer);
+  document.body.classList.remove('auth'); const t = SES && SES.token; SES = null; saveSes(); DATA = null; ESTAD = null; FACT = null; factError = ''; factCargando = false; factRequestToken = null; ADMIN = false; clearTimeout(refreshTimer);
   $('#fresh').textContent = 'Sesión cerrada';
   loginView('mail');
   if (t) try { await api({ action: 'logout', token: t }); } catch (e) {}
@@ -1119,6 +1119,8 @@ function render() {
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.grupo === 'gestion' ? GESTION.some(g => g[0] === v) : a.getAttribute('href') === '#' + v));
   $('#navGestion').setAttribute('href', '#' + ULT_GESTION);
   if (!DATA) return;
+  // La ruta inicial también necesita Facturación, sin navegar primero a otra pestaña.
+  cargarFactSiCorresponde_(v);
   registrarVista(v);
   const vista = ({ mapa: () => areaCard('gestion', '', true) + vMapa(), movimientos: vMov, espera: vEspera, indicadores: vInd, solicitud: vSolicitud, rechazos: vRech, estadisticas: vEst, facturacion: vFact, obrassociales: vOS })[v]();
   $('#main').innerHTML = GESTION.some(g => g[0] === v) ? cabGestion(v) + vista : vista;
@@ -1330,7 +1332,7 @@ function vSolicitud() {
     <p class="note">Firmada digitalmente por Norberto Raúl Lafos (Director) y Gonzalo Martín Battaglia (Subdirector). El procedimiento fue presentado por el Dr. Ricardo Franzosi, Director del Área de Gestión de Sistemas Hospitalarios y Auditoría Médica. El documento original no se publica completo en el panel porque incluye datos personales.</p>
   </div>`;
 }
-function vRech() { if (!FACT && API && SES && !factError) setTimeout(cargarFact, 0); return areaCard('guardia', '', true) + vRech0(); }
+function vRech() { return areaCard('guardia', '', true) + vRech0(); }
 function vRech0() {
   const R = DATA.rechazos;
   if (!R) return `<div class="state"><h2>Sin datos de rechazos</h2><p>No encontré la pestaña de rechazos (con la columna “Categoría de motivo”) en los datos cargados.</p></div>`;
@@ -1369,6 +1371,8 @@ function vRech0() {
   const lqPers = [...new Set(lq.map(r => r.per))].sort();
   const lqCorte = lqPers.length ? (RF.mes === 'all' ? lqPers[0].slice(5) + '–' + lqPers[lqPers.length - 1].slice(5) + '/2026' : lqPers[0].slice(5) + '/2026') : '';
   const lqMonto = g => lq.some(r => r.grupo === g) ? -lq.filter(r => r.grupo === g).reduce((n, r) => n + r.imp, 0) : null;
+  const factMarca = factCargando ? 'Cargando…' : factError ? 'No disponible' : 'Sin acceso';
+  const factPeriodo = FACT ? (lqCorte || 'período sin dato publicado') : factCargando ? 'consultando liquidación' : factError ? 'consulta no disponible' : 'sin sesión de facturación';
   const celdaVal = r => { if (!FACT) return `<td class="num" style="color:var(--muted)">${factCargando ? '…' : '—'}</td>`; const e = FACT.porNro[r.n];
     if (e) return `<td class="num" title="${esc(e.prest)} · ${e.meses} mes(es) · OP ${esc(e.ops)}"><b>${fmtN(e.costo)}</b>${e.meses > 1 ? `<br><span style="font-size:11px;color:var(--muted)">${e.meses} meses</span>` : ''}</td>`;
     const s = FACT.sinNro[r.n]; return `<td class="num" style="color:var(--muted)" title="${esc(s ? s.nota : '')}">—</td>`; };
@@ -1382,10 +1386,11 @@ function vRech0() {
       <div class="kpi"><b>${RF.mes === 'all' ? (vig.length / Math.max(1, meses.length)).toFixed(1) : (per.length / 30 * 7).toFixed(1)}</b><span>${RF.mes === 'all' ? 'Promedio por mes' : 'Promedio por semana'}</span></div>
       ${RF.mes === 'all' && ult ? `<div class="kpi"><b>${ult.total}</b><span>${MESES[ult.m - 1]} (mes en curso)${prev ? ' · ' + MESES[prev.m - 1] + ': ' + prev.total : ''}</span></div>` : ''}
       <div class="kpi"><b>${reps.length}</b><span>Pacientes rechazados más de una vez</span></div>
-      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (epiSet.size ? fmtMM(valPer) : 'Pendiente') : (factCargando ? '…' : '—')}</b><span>Recuperos + cargo asociados a rechazos del período (${epiSet.size ? epiSet.size + ' episodios conciliados' : 'sin OP conciliadas al corte'}; no es el total liquidado)</span></div>
-      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (lqMonto('Débito por recuperos') == null ? 'Sin dato' : fmtMM(lqMonto('Débito por recuperos'))) : (factCargando ? '…' : '—')}</b><span>Débitos por recuperos liquidados por PAMI · ${esc(lqCorte || 'período sin dato publicado')} (todos los casos)</span></div>
-      <div class="kpi"><b>${FACT ? (lqMonto('Cargo adm. por rechazo') == null ? 'Sin dato' : fmtMM(lqMonto('Cargo adm. por rechazo'))) : (factCargando ? '…' : '—')}</b><span>Cargos administrativos liquidados · ${esc(lqCorte || 'período sin dato publicado')} (todos los casos)</span></div>
+      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (epiSet.size ? fmtMM(valPer) : 'Pendiente') : factMarca}</b><span>Recuperos + cargo asociados a rechazos del período (${FACT ? (epiSet.size ? epiSet.size + ' episodios conciliados' : 'sin OP conciliadas al corte') : 'consulta de OP pendiente'}; no es el total liquidado)</span></div>
+      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (lqMonto('Débito por recuperos') == null ? 'Sin dato' : fmtMM(lqMonto('Débito por recuperos'))) : factMarca}</b><span>Débitos por recuperos liquidados por PAMI · ${esc(factPeriodo)} (todos los casos)</span></div>
+      <div class="kpi"><b>${FACT ? (lqMonto('Cargo adm. por rechazo') == null ? 'Sin dato' : fmtMM(lqMonto('Cargo adm. por rechazo'))) : factMarca}</b><span>Cargos administrativos liquidados · ${esc(factPeriodo)} (todos los casos)</span></div>
     </div>
+    ${!FACT ? `<p class="note" role="status">${factCargando ? 'Consultando en segundo plano la hoja privada de Facturación PAMI…' : factError ? 'No se pudo leer Facturación PAMI: ' + esc(factError) + (API && SES ? ' <button class="btn" id="factRetryRech">Reintentar</button>' : '') : 'Los montos se consultan con sesión institucional iniciada.'}</p>` : ''}
     <div class="card"><h2>Rechazos vigentes por mes</h2><div class="sub">Tocá un mes para filtrar todo el tablero.
       <span class="sw" style="background:#7f1d1d"></span>Falta de camas en UTI<span class="sw" style="background:#e07a6e"></span>Falta de camas (sala / institución / guardia)<span class="sw" style="background:#c9cfcb"></span>Otros motivos</div>
       <div class="vbars">${byMes.map(b => `<div class="vbar ${+RF.mes === b.m ? 'sel' : ''}" data-mes="${b.m}" title="${MESES[b.m - 1]}: ${b.total} (UTI ${b.uti}, otras camas ${b.cama}, otros ${b.otros})"><b>${b.total}</b><div class="stk" style="height:${b.total / mx * 170}px">
@@ -1413,6 +1418,7 @@ function vRech0() {
       <p class="note">$ recupero PAMI por rechazo: OP vinculadas a episodios identificados (pueden incluir meses posteriores) + cargo administrativo; “—” indica asociación pendiente, no monto cero. Por separado, los débitos y cargos liquidados corresponden al período de liquidación FAC_LIQ y pueden referir a otras cohortes; no sumarlos a los valores asociados. Detalle en Facturación PAMI → Recuperos y rechazos.</p></div>`;
 }
 function bindRech() {
+  const rt = $('#factRetryRech'); if (rt) rt.onclick = () => { factError = ''; render(); };
   const m = $('#rfMes'); if (m) m.onchange = () => { RF.mes = m.value; RF.cat = 'all'; render(); };
   const c = $('#rfCat'); if (c) c.onchange = () => { RF.cat = c.value; render(); };
   document.querySelectorAll('.vbar').forEach(b => b.onclick = () => { RF.mes = String(RF.mes) === b.dataset.mes ? 'all' : b.dataset.mes; RF.cat = 'all'; render(); });
@@ -1420,6 +1426,13 @@ function bindRech() {
 
 /* ---------- Facturación PAMI (hoja privada servida por el Apps Script; responsable Griselda Rios) ---------- */
 let FACT = null, factCargando = false, factError = '', BOOK = null;
+let factRequestToken = null;
+function cargarFactSiCorresponde_(v) {
+  if (['rechazos', 'facturacion', 'obrassociales'].includes(v) && !FACT && !factError && API && SES) {
+    // La llamada inicia sin setTimeout y marca el estado de carga antes de pintar.
+    void cargarFact();
+  }
+}
 // Mismo cruce que hace el script cada mañana (apps-script/Code.gs), recalculado acá con la hoja de rechazos en vivo:
 // así el valor de cada rechazo no depende de que el N° de la fila coincida con el de la copia de las 7:30.
 /** Cruce rechazos ↔ OP de recupero (módulo 69). Función pura: recibe y devuelve matrices de valores. */
@@ -1531,23 +1544,32 @@ function parseFact(h) {
   return { liq, fac, mod, lab, rech, meta, porNro, sinNro, os: parseOS(h), _raw: h };
 }
 async function cargarFact() {
-  if (factCargando || FACT || !API || !SES) return;
-  factCargando = true; factError = '';
+  if (FACT || !API || !SES) return;
+  const token = SES.token;
+  if (factCargando && factRequestToken === token) return;
+  factCargando = true; factError = ''; factRequestToken = token;
+  const esActual = () => !!SES && SES.token === token && factRequestToken === token;
   try {
-    const r = await api({ action: 'facturacion', token: SES.token });
+    const r = await api({ action: 'facturacion', token });
+    if (!esActual()) return; // no aplicar respuestas de una sesión anterior
     if (!r.ok) {
       if (r.error === 'sesion_vencida') { SES = null; saveSes(); DATA = null; return loginView('mail', '', ERR.sesion_vencida); }
       factError = r.error === 'accion_desconocida' ? 'El servidor todavía no tiene la versión del script con Facturación PAMI (falta implementar la versión nueva).' :
-        r.error === 'facturacion_no_configurada' ? 'Falta configurar la hoja de facturación en el script.' : (ERR[r.error] || r.error);
+        r.error === 'facturacion_no_configurada' ? 'Falta configurar la hoja de facturación en el script.' : (ERR[r.error] || r.error || 'Error del servidor');
     } else FACT = parseFact(r.hojas || {});
-  } catch (e) { factError = e.message; }
-  finally { factCargando = false; if (['facturacion', 'rechazos', 'obrassociales'].includes(view())) render(); }
+  } catch (e) { if (esActual()) factError = e.message || 'Error de conexión'; }
+  finally {
+    if (factRequestToken === token) {
+      factCargando = false; factRequestToken = null;
+      if (SES && DATA && ['facturacion', 'rechazos', 'obrassociales'].includes(view())) render();
+    }
+  }
 }
 const anioOk = (per, a) => a === 'all' || String(per).slice(0, 4) === String(a);
 function vFact() {
   const head = areaCard('fact', FACT ? `Portal PAMI: ${esc(FACT.meta.fuente_portal || '')}<br>Facturas: ${esc(FACT.meta.fuente_facturas || '')}` : '');
   if (!FACT) {
-    if (API && SES && !factError) { setTimeout(cargarFact, 0); return head + `<div class="state"><h2>Cargando facturación…</h2><p>Leyendo la hoja privada de Facturación PAMI.</p></div>`; }
+    if (factCargando) return head + `<div class="state"><h2>Cargando facturación…</h2><p>Leyendo la hoja privada de Facturación PAMI.</p></div>`;
     return head + `<div class="state"><h2>Sin datos de facturación</h2><p>${esc(factError || 'La facturación se ve solo con sesión iniciada en el panel.')}</p>${API && SES ? '<div><button class="btn pri" id="factRetry">Reintentar</button></div>' : ''}</div>`;
   }
   const subs = [['general', 'Facturación general'], ['especialidades', 'Por especialidad'], ['recuperos', 'Recuperos y rechazos']];
@@ -1772,7 +1794,7 @@ const TRAMOS = [[0, 30, '0–30 días'], [31, 60, '31–60'], [61, 90, '61–90'
 function vOS() {
   const head = areaCard('os', FACT ? `Fuente: planilla "gestion" de Facturación/Cobranzas<br>Comprobantes desde 01/2025` : '');
   if (!FACT) {
-    if (API && SES && !factError) { setTimeout(cargarFact, 0); return head + `<div class="state"><h2>Cargando facturación…</h2><p>Leyendo la hoja privada de facturación.</p></div>`; }
+    if (factCargando) return head + `<div class="state"><h2>Cargando facturación…</h2><p>Leyendo la hoja privada de facturación.</p></div>`;
     return head + `<div class="state"><h2>Sin datos de facturación</h2><p>${esc(factError || 'La facturación se ve solo con sesión iniciada en el panel.')}</p>${API && SES ? '<div><button class="btn pri" id="factRetry">Reintentar</button></div>' : ''}</div>`;
   }
   if (!FACT.os || !FACT.os.length) return head + `<div class="state"><h2>Todavía no hay datos de obras sociales</h2><p>La hoja privada no tiene la pestaña FAC_OS. Se genera con la actualización diaria del script (7:30).</p></div>`;
