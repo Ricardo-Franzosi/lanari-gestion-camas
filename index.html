@@ -1284,7 +1284,7 @@ function vInd() {
 }
 
 /* ---------- Rechazos desde la guardia ---------- */
-let RF = { mes: 'all', cat: 'all' };
+let RF = { mes: 'all', cat: 'all', opAbierto: null };
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const CAT_COL = { 'Falta de camas': '#c0392b', 'Instrumental / insumos / equipamiento': '#b7791f', 'Falta de especialista de guardia': '#6b46c1', 'Sin tomógrafo': '#1f6fb2', 'Ascensor inhabilitado': '#5f6b66', 'Falta de complejidad': '#0f5e6e', 'Sin ambulancia': '#8a5a12', 'No especificado': '#aab3ae' };
 const catCol = c => CAT_COL[c] || '#9aa7a1';
@@ -1361,11 +1361,12 @@ function vRech0() {
   const hrC = Array(24).fill(0); per.forEach(r => { if (r.hora != null) hrC[r.hora]++; }); const hmx = Math.max(1, ...hrC);
   const turno = { 'Mañana (7–13)': 0, 'Tarde (13–19)': 0, 'Noche (19–7)': 0 }; per.forEach(r => { if (r.hora == null) return; turno[r.hora >= 7 && r.hora < 13 ? 'Mañana (7–13)' : r.hora >= 13 && r.hora < 19 ? 'Tarde (13–19)' : 'Noche (19–7)']++; });
   const perLbl = RF.mes === 'all' ? 'todo 2026' : MESES[RF.mes - 1];
-  // Valor $ de los recuperos PAMI asociados (episodios únicos; un episodio puede reunir varios rechazos del mismo paciente)
-  const epiSet = new Set(); if (FACT) per.forEach(r => { const e = FACT.porNro[r.n]; if (e) epiSet.add(e); });
-  const valPer = [...epiSet].reduce((s, e) => s + e.costo, 0);
-  const selSet = new Set(); if (FACT) sel.forEach(r => { const e = FACT.porNro[r.n]; if (e) selSet.add(e); });
-  const valSel = [...selSet].reduce((s, e) => s + e.costo, 0);
+  // Un rechazo puede vincular varios episodios; también un episodio varios
+  // rechazos. Agregar por OP única, no sumar cada fila de la tabla.
+  const detalle = FACT && FACT.detalleRechazos;
+  const episodiosDe = r => detalle ? (detalle.porNro.get(String(r.n)) || []) : [];
+  const epiSet = new Set(per.flatMap(episodiosDe)), selSet = new Set(sel.flatMap(episodiosDe));
+  const sumPer = detalle ? resumenOpsRech_(detalle, epiSet) : null, sumSel = detalle ? resumenOpsRech_(detalle, selSet) : null;
   // FAC_LIQ mide liquidaciones, no la cohorte de rechazos. Nunca sumar a las OP asociadas.
   const lq = FACT ? FACT.liq.filter(r => /^2026-\d{2}$/.test(r.per) && (RF.mes === 'all' || +r.per.slice(5, 7) === +RF.mes)) : [];
   const lqPers = [...new Set(lq.map(r => r.per))].sort();
@@ -1373,9 +1374,16 @@ function vRech0() {
   const lqMonto = g => lq.some(r => r.grupo === g) ? -lq.filter(r => r.grupo === g).reduce((n, r) => n + r.imp, 0) : null;
   const factMarca = factCargando ? 'Cargando…' : factError ? 'No disponible' : 'Sin acceso';
   const factPeriodo = FACT ? (lqCorte || 'período sin dato publicado') : factCargando ? 'consultando liquidación' : factError ? 'consulta no disponible' : 'sin sesión de facturación';
-  const celdaVal = r => { if (!FACT) return `<td class="num" style="color:var(--muted)">${factCargando ? '…' : '—'}</td>`; const e = FACT.porNro[r.n];
-    if (e) return `<td class="num" title="${esc(e.prest)} · ${e.meses} mes(es) · OP ${esc(e.ops)}"><b>${fmtN(e.costo)}</b>${e.meses > 1 ? `<br><span style="font-size:11px;color:var(--muted)">${e.meses} meses</span>` : ''}</td>`;
-    const s = FACT.sinNro[r.n]; return `<td class="num" style="color:var(--muted)" title="${esc(s ? s.nota : '')}">—</td>`; };
+  const celdaVal = r => {
+    if (!FACT) return `<td class="num" style="color:var(--muted)">${factCargando ? '…' : '—'}</td>`;
+    const epis = episodiosDe(r);
+    if (epis.length) {
+      const z = resumenOpsRech_(detalle, epis), abierta = RF.opAbierto === String(r.n), compartido = z.ids.some(id => new Set((detalle.porOP.get(id) || []).flatMap(e => [...e.nros.keys()])).size > 1);
+      return `<td class="num"><button class="btn" data-r-op="${esc(r.n)}" aria-expanded="${abierta}" aria-label="${abierta ? 'Ocultar' : 'Ver'} detalle de OP">${abierta ? '▾' : '▸'} <b>${z.conocidas ? fmtCentavosRec_(z.total) : 'Pendiente'}</b><br><span style="font-size:11px">${z.ids.length} OP · ${z.pendientes ? 'listado parcial' : 'listado'}${compartido ? ' · compartido' : ''}</span></button></td>`;
+    }
+    const sin = FACT.sinNro[r.n]; return `<td class="num" style="color:var(--muted)" title="${esc(sin ? sin.nota : 'No hay OP con vínculo documental inequívoco')}">Pendiente</td>`;
+  };
+  const detFila = r => RF.opAbierto === String(r.n) && episodiosDe(r).length ? `<tr class="det"><td colspan="8" style="background:#fbfcfb;padding:12px">${detalleOPRechazo_(detalle, episodiosDe(r), r.n)}</td></tr>` : '';
   return `<div class="rfil"><b>Período:</b>
       <select id="rfMes"><option value="all">Todo el año</option>${meses.map(m => `<option value="${m}" ${+RF.mes === m ? 'selected' : ''}>${MESES[m - 1]}</option>`).join('')}</select>
       <span class="note" style="margin:0">Estadísticas sobre rechazos <b>vigentes</b> (se excluyen ${anul} originales anulados, ${avisos} avisos de anulación y ${dup} duplicados del mismo día). Fuente: mails de guardia, cargados automáticamente cada día a las 7:00.${aRev || avisoRev ? ` <span class="tag w">${aRev} rechazos y ${avisoRev} anulaciones pendientes de revisión (no incluidos)</span>` : ''}</span></div>
@@ -1386,10 +1394,11 @@ function vRech0() {
       <div class="kpi"><b>${RF.mes === 'all' ? (vig.length / Math.max(1, meses.length)).toFixed(1) : (per.length / 30 * 7).toFixed(1)}</b><span>${RF.mes === 'all' ? 'Promedio por mes' : 'Promedio por semana'}</span></div>
       ${RF.mes === 'all' && ult ? `<div class="kpi"><b>${ult.total}</b><span>${MESES[ult.m - 1]} (mes en curso)${prev ? ' · ' + MESES[prev.m - 1] + ': ' + prev.total : ''}</span></div>` : ''}
       <div class="kpi"><b>${reps.length}</b><span>Pacientes rechazados más de una vez</span></div>
-      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (epiSet.size ? fmtMM(valPer) : 'Pendiente') : factMarca}</b><span>Recuperos + cargo asociados a rechazos del período (${FACT ? (epiSet.size ? epiSet.size + ' episodios conciliados' : 'sin OP conciliadas al corte') : 'consulta de OP pendiente'}; no es el total liquidado)</span></div>
+      <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (sumPer && sumPer.conocidas ? fmtMM(sumPer.total / 100) : 'Pendiente') : factMarca}</b><span>Importes informados en listados de recuperos vinculados (${FACT ? (epiSet.size ? epiSet.size + ' episodios · ' + sumPer.ids.length + ' OP únicas' + (sumPer.pendientes ? ' · total parcial' : '') : 'sin OP con vínculo confirmado al corte') : 'consulta de OP pendiente'}; no son descuentos individuales confirmados)</span></div>
       <div class="kpi" style="border-color:#e8b4ad"><b style="color:#c0392b">${FACT ? (lqMonto('Débito por recuperos') == null ? 'Sin dato' : fmtMM(lqMonto('Débito por recuperos'))) : factMarca}</b><span>Débitos por recuperos liquidados por PAMI · ${esc(factPeriodo)} (todos los casos)</span></div>
       <div class="kpi"><b>${FACT ? (lqMonto('Cargo adm. por rechazo') == null ? 'Sin dato' : fmtMM(lqMonto('Cargo adm. por rechazo'))) : factMarca}</b><span>Cargos administrativos liquidados · ${esc(factPeriodo)} (todos los casos)</span></div>
     </div>
+    ${detalle && (detalle.sinVinculo || detalle.refSinVinculo) ? `<p class="note">Control de vínculo: ${detalle.sinVinculo} episodios sin rechazo vigente inequívoco y ${detalle.refSinVinculo} referencias adicionales sin vínculo verificado en la base completa. No se imputan importes por esas referencias.</p>` : ''}
     ${!FACT ? `<p class="note" role="status">${factCargando ? 'Consultando en segundo plano la hoja privada de Facturación PAMI…' : factError ? 'No se pudo leer Facturación PAMI: ' + esc(factError) + (API && SES ? ' <button class="btn" id="factRetryRech">Reintentar</button>' : '') : 'Los montos se consultan con sesión institucional iniciada.'}</p>` : ''}
     <div class="card"><h2>Rechazos vigentes por mes</h2><div class="sub">Tocá un mes para filtrar todo el tablero.
       <span class="sw" style="background:#7f1d1d"></span>Falta de camas en UTI<span class="sw" style="background:#e07a6e"></span>Falta de camas (sala / institución / guardia)<span class="sw" style="background:#c9cfcb"></span>Otros motivos</div>
@@ -1411,17 +1420,18 @@ function vRech0() {
         <table><tr><th>Paciente</th><th class="num">Rechazos</th><th>Fechas</th><th>Motivos</th></tr>${reps.map(([k, n]) => { const xs = per.filter(r => (r.dni || r.paciente) === k); const p = pacOf(k);
           return `<tr><td>${nm(p.paciente, p.dni)}</td><td class="num"><b>${n}</b></td><td>${[...new Set(xs.slice().sort((a, b) => (a.fecha || 0) - (b.fecha || 0)).map(r => F(r.fecha).slice(0, 5)))].join(', ')}</td><td>${[...new Set(xs.map(r => r.motivo))].map(esc).join('; ')}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">Ninguno.</td></tr>'}</table></div></div>
     </div>
-    <div class="card"><h2>Detalle de rechazos</h2><div class="rfil" style="margin:6px 0 8px"><b>Motivo:</b><select id="rfCat"><option value="all">Todos</option>${countBy(per, r => r.cat).map(([c]) => `<option ${RF.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><span class="note" style="margin:0">${sel.length} rechazos${FACT ? (selSet.size ? ' · recuperos + cargos asociados: ' + fmtM(valSel) : ' · asociación a OP pendiente al corte') : ''}</span></div>
-      <div class="tw"><table><tr><th>Fecha</th><th>Hora</th><th>Paciente</th><th>Tipo</th><th>Motivo</th><th>Diagnóstico</th><th>Dónde aguardaba</th><th class="num">$ recupero PAMI</th></tr>
+    <div class="card"><h2>Detalle de rechazos</h2><div class="rfil" style="margin:6px 0 8px"><b>Motivo:</b><select id="rfCat"><option value="all">Todos</option>${countBy(per, r => r.cat).map(([c]) => `<option ${RF.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><span class="note" style="margin:0">${sel.length} rechazos${FACT ? (sumSel && sumSel.conocidas ? ' · importe informado en ' + sumSel.ids.length + ' OP únicas: ' + fmtCentavosRec_(sumSel.total) + (sumSel.pendientes ? ' (parcial)' : '') : ' · vínculo a OP pendiente al corte') : ''}</span></div>
+      <div class="tw"><table><tr><th>Fecha</th><th>Hora</th><th>Paciente</th><th>Tipo</th><th>Motivo</th><th>Diagnóstico</th><th>Dónde aguardaba</th><th class="num">Importe informado · OP</th></tr>
       ${sel.slice().sort((a, b) => (b.fecha || 0) - (a.fecha || 0)).map(r => `<tr><td>${F(r.fecha)}</td><td class="mono">${r.hora != null ? String(r.hora).padStart(2, '0') + 'h' : ''}</td><td>${nm(r.paciente, r.dni)}</td><td>${esc(r.tipo.replace('Rechazo ', '').replace(/^./, c => c.toUpperCase()))}</td>
-        <td><span class="tag" style="background:${catCol(r.cat)}22;color:${catCol(r.cat)}">${esc(r.cat)}</span><br><span style="color:var(--muted);font-size:12px">${esc(r.motivo)}</span></td><td>${esc(r.dx)}</td><td>${esc(r.dondeRaw || '—')}</td>${celdaVal(r)}</tr>`).join('')}</table></div>
-      <p class="note">$ recupero PAMI por rechazo: OP vinculadas a episodios identificados (pueden incluir meses posteriores) + cargo administrativo; “—” indica asociación pendiente, no monto cero. Por separado, los débitos y cargos liquidados corresponden al período de liquidación FAC_LIQ y pueden referir a otras cohortes; no sumarlos a los valores asociados. Detalle en Facturación PAMI → Recuperos y rechazos.</p></div>`;
+        <td><span class="tag" style="background:${catCol(r.cat)}22;color:${catCol(r.cat)}">${esc(r.cat)}</span><br><span style="color:var(--muted);font-size:12px">${esc(r.motivo)}</span></td><td>${esc(r.dx)}</td><td>${esc(r.dondeRaw || '—')}</td>${celdaVal(r)}</tr>${detFila(r)}`).join('')}</table></div>
+      <p class="note">Hacé clic en el importe informado para ver sus OP únicas, períodos, prestador, listado y control por cohorte. El listado no demuestra el descuento aplicado a una OP individual; “Pendiente” no significa monto cero. Si un episodio está vinculado a varios rechazos, se muestra la referencia en cada uno, pero las OP no se suman entre filas. Los débitos liquidados de FAC_LIQ son otro universo y no se agregan al listado.</p></div>`;
 }
 function bindRech() {
   const rt = $('#factRetryRech'); if (rt) rt.onclick = () => { factError = ''; render(); };
-  const m = $('#rfMes'); if (m) m.onchange = () => { RF.mes = m.value; RF.cat = 'all'; render(); };
-  const c = $('#rfCat'); if (c) c.onchange = () => { RF.cat = c.value; render(); };
-  document.querySelectorAll('.vbar').forEach(b => b.onclick = () => { RF.mes = String(RF.mes) === b.dataset.mes ? 'all' : b.dataset.mes; RF.cat = 'all'; render(); });
+  const m = $('#rfMes'); if (m) m.onchange = () => { RF.mes = m.value; RF.cat = 'all'; RF.opAbierto = null; render(); };
+  const c = $('#rfCat'); if (c) c.onchange = () => { RF.cat = c.value; RF.opAbierto = null; render(); };
+  document.querySelectorAll('[data-r-op]').forEach(b => b.onclick = () => { RF.opAbierto = RF.opAbierto === b.dataset.rOp ? null : b.dataset.rOp; render(); });
+  document.querySelectorAll('.vbar').forEach(b => b.onclick = () => { RF.mes = String(RF.mes) === b.dataset.mes ? 'all' : b.dataset.mes; RF.cat = 'all'; RF.opAbierto = null; render(); });
 }
 
 /* ---------- Facturación PAMI (hoja privada servida por el Apps Script; responsable Griselda Rios) ---------- */
@@ -1525,6 +1535,192 @@ const espDe = r => { const c = +r.modulo_cod; if (c >= 600 && c < 700 || c === 1
 const GRUPOS_PREST = ['OP (módulos quirúrgicos/intervencionismo)', 'Pago por prestación', 'Oncología', 'Otros'];
 // Google Sheets convierte "2026-01" en fecha (2026-01-01): normalizar todo período a AAAA-MM
 const perYM = v => { const t = String(v == null ? '' : v).trim(); if (/^\d{6}$/.test(t)) return t.slice(0, 4) + '-' + t.slice(4); return /^\d{4}-\d{2}/.test(t) ? t.slice(0, 7) : t; };
+/* Detalle trazable: una OP del listado se cuenta una sola vez, y no se
+ * confunde su importe informado con las detracciones de una liquidación. */
+function periodoRec_(v) {
+  if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0');
+  const s = String(v == null ? '' : v).trim();
+  let m = s.match(/^(\d{4})[-/](\d{1,2})(?:$|[-/T ])/);
+  if (!m) { const n = s.match(/^(\d{1,2})[-/](\d{4})$/); if (n) m = [s, n[2], n[1]]; }
+  return m && +m[2] >= 1 && +m[2] <= 12 ? m[1] + '-' + String(+m[2]).padStart(2, '0') : '';
+}
+function liquidacionesRec_(v) {
+  const matches = String(v == null ? '' : v).match(/\b(?:\d{4}[-/]\d{1,2}|\d{1,2}[-/]\d{4})\b/g) || [];
+  return [...new Set(matches.map(periodoRec_).filter(Boolean))].sort();
+}
+function centavosRec_(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 100) : null;
+  let t = String(v == null ? '' : v).trim().replace(/[$\s]/g, '');
+  if (!t || !/^-?\d[\d.,]*$/.test(t)) return null;
+  if (t.includes(',') && t.includes('.')) t = t.lastIndexOf(',') > t.lastIndexOf('.') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
+  else if (t.includes(',')) t = t.replace(',', '.');
+  else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+  const n = Number(t);
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+}
+function nroOPRec_(v) { const s = String(v == null ? '' : v).trim(); return /^\d+$/.test(s) ? s : ''; }
+function refsOPRec_(r) { return [...new Set((String(r.ops || '').match(/\d+/g) || []).concat([nroOPRec_(r.op_inicial)]).filter(Boolean))]; }
+function benefRec_(v) {
+  const raw = String(v || '').trim().replace(/[^\d/]/g, '');
+  return (raw.includes('/') ? raw.split('/')[0] : raw.length >= 13 ? raw.slice(0, -2) : raw).replace(/^0+/, '');
+}
+function nombreRec_(v) {
+  const t = String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return t.length >= 2 ? t.sort().join(' ') : '';
+}
+function fechaRec_(v) {
+  if (v instanceof Date && !isNaN(v)) return L.dayKey(v);
+  const s = String(v == null ? '' : v).trim();
+  const i = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (i) return i[0];
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m ? m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0') : '';
+}
+function construirDetalleRec_(rawOps, rawMod, rawRech, guardia) {
+  const ops = new Map(), cohortes = new Map(), porNro = new Map(), porOP = new Map(), episodios = new Map();
+  const opRows = tablaObj(rawOps), coh = (prest, liq) => {
+    const k = prest + '|' + liq;
+    if (!cohortes.has(k)) cohortes.set(k, { k, prest, liq, listRec: 0, listCargo: 0, n: 0, multi: 0, incons: 0, realRec: null, realCargo: null, realIncons: false, exacta: false });
+    return cohortes.get(k);
+  };
+  // REC_OPS: la referencia OP es la identidad. Un reenvío idéntico amplía
+  // las liquidaciones informadas pero no el monto; un conflicto queda pendiente.
+  for (const r of opRows) {
+    const id = nroOPRec_(r.op); if (!id) continue;
+    const x = { id, prest: periodoRec_(r.periodo_prest), prestador: String(r.prestador || ''), rec: centavosRec_(r.monto_recupero), cargo: centavosRec_(r.cargo_adm), liqs: liquidacionesRec_(r.liquidaciones), incons: false, llaves: [] };
+    const p = ops.get(id);
+    if (!p) ops.set(id, x);
+    else {
+      if (p.prest !== x.prest || p.prestador !== x.prestador || p.rec !== x.rec || p.cargo !== x.cargo) p.incons = true;
+      p.liqs = [...new Set(p.liqs.concat(x.liqs))].sort();
+      // No perder la advertencia de cohortes potenciales en una OP conflictiva.
+      if (x.prest) for (const l of x.liqs) { const c = coh(x.prest, l); if (p.prest !== x.prest) c.incons++; }
+    }
+  }
+  for (const o of ops.values()) {
+    if (!o.prest || o.rec == null || o.cargo == null || o.rec < 0 || o.cargo < 0) o.incons = true;
+    if (!o.prest) continue;
+    for (const liq of o.liqs) {
+      const c = coh(o.prest, liq); o.llaves.push(c.k);
+      if (o.incons) { c.incons++; continue; }
+      if (o.liqs.length !== 1) { c.multi++; continue; }
+      c.n++; c.listRec += o.rec; c.listCargo += o.cargo;
+    }
+  }
+  // FAC_MOD: suma aplicada neta por cohorte de la cápita de internación
+  // (módulo 69 en la fuente). Los créditos reducen los débitos.
+  for (const r of tablaObj(rawMod)) {
+    const grupo = r.grupo === 'Débito por recuperos' ? 'realRec' : r.grupo === 'Cargo adm. por rechazo' ? 'realCargo' : '';
+    if (Number(r.modulo_cod) !== 69 || !grupo) continue;
+    const p = periodoRec_(r.periodo_prest), l = periodoRec_(r.periodo_liq); if (!p || !l) continue;
+    const c = coh(p, l), v = centavosRec_(r.importe);
+    if (v == null) c.realIncons = true;
+    else c[grupo] = (c[grupo] == null ? 0 : c[grupo]) - v;
+  }
+  const prestacionesSinLiq = new Set([...ops.values()].filter(o => o.prest && !o.liqs.length).map(o => o.prest));
+  for (const c of cohortes.values()) {
+    if (prestacionesSinLiq.has(c.prest)) c.incons++;
+    // Estrictamente centavo a centavo, solo con el conjunto entero
+    // identificable y ambas categorías de FAC_MOD. No implica constancia individual.
+    c.exacta = c.n > 0 && !c.multi && !c.incons && !c.realIncons && c.realRec != null && c.realCargo != null && c.listRec === c.realRec && c.listCargo === c.realCargo;
+  }
+  const vigentes = (guardia || []).filter(r => r.vigente && r.fecha);
+  const guardiaPorNro = new Map(vigentes.map(r => [String(r.n), r]));
+  const mismo = (g, r) => {
+    const gb = benefRec_(g.ben), rb = benefRec_(r.beneficio);
+    const gn = nombreRec_(g.paciente), rn = nombreRec_(r.paciente);
+    return { ben: !!gb && gb === rb, nombre: !!gn && gn === rn };
+  };
+  const ym = p => +p.slice(0, 4) * 12 + +p.slice(5, 7);
+  let sinVinculo = 0, refSinVinculo = 0;
+  for (const r of tablaObj(rawRech)) {
+    if (r.tipo_fila !== 'Con recupero' || r.clasificacion !== 'Rechazo conformado (guardia 2026)') continue;
+    const refs = refsOPRec_(r); if (!refs.length) { sinVinculo++; continue; }
+    const dia = fechaRec_(r.fecha_rechazo), nros = String(r.n_rechazo_guardia || '').split(',').map(s => s.trim()).filter(Boolean);
+    const vinculados = new Map();
+    // El N° puede cambiar si se ordenan/renumeran filas. Comprobar fecha e
+    // identidad, y si no coincide buscar una única identidad exacta ese día.
+    for (const n of nros) {
+      const g = guardiaPorNro.get(n); if (!g) continue;
+      const identidad = mismo(g, r);
+      const d = L.dayKey(g.fecha);
+      if (d === dia && (identidad.ben || identidad.nombre)) vinculados.set(n, 'N° + fecha + identidad');
+    }
+    if (!vinculados.size && dia) {
+      const xs = vigentes.filter(g => L.dayKey(g.fecha) === dia && (mismo(g, r).ben || mismo(g, r).nombre));
+      if (xs.length === 1) vinculados.set(String(xs[0].n), 'Fecha + identidad exacta');
+    }
+    // REC_RECH puede enumerar rechazos posteriores del mismo episodio.
+    // No inventar referencias a otros días: se exige N° explícito, identidad
+    // por beneficio y cercanía a por lo menos una prestación de esas OP.
+    if (vinculados.size) for (const n of nros) {
+      if (vinculados.has(n)) continue;
+      const g = guardiaPorNro.get(n);
+      if (!g || !mismo(g, r).ben) { refSinVinculo++; continue; }
+      const mes = L.dayKey(g.fecha).slice(0, 7);
+      if (!refs.some(id => { const o = ops.get(id); return o && o.prest && Math.abs(ym(o.prest) - ym(mes)) <= 1; })) { refSinVinculo++; continue; }
+      vinculados.set(n, 'N° explícito + beneficio + período de la OP');
+    }
+    if (!vinculados.size) { sinVinculo++; continue; }
+    // Una fila repetida de REC_RECH con el mismo conjunto de OP no crea
+    // un segundo episodio. Los agrupamientos distintos no se sobrescriben.
+    const key = refs.slice().sort().join('|');
+    let epi = episodios.get(key);
+    if (!epi) {
+      epi = { key, refs, prestador: String(r.prestador_que_interno || ''), desde: periodoRec_(r.prestacion_desde), hasta: periodoRec_(r.prestacion_hasta), nros: new Map(), referencias: new Map() };
+      episodios.set(key, epi);
+    }
+    for (const [n, via] of vinculados) {
+      epi.nros.set(n, via);
+      if (via === 'N° + fecha + identidad' || via === 'Fecha + identidad exacta') epi.referencias.set(n, dia);
+      const xs = porNro.get(n) || [];
+      if (!xs.includes(epi)) xs.push(epi);
+      porNro.set(n, xs);
+    }
+  }
+  for (const e of episodios.values()) for (const id of e.refs) {
+    const xs = porOP.get(id) || []; xs.push(e); porOP.set(id, xs);
+  }
+  return { ops, cohortes, porNro, porOP, episodios, sinVinculo, refSinVinculo };
+}
+function resumenOpsRech_(detalle, epis) {
+  const ids = [...new Set([...epis].flatMap(e => e.refs))];
+  const filas = ids.map(id => detalle.ops.get(id) || { id, liqs: [], llaves: [], incons: true, ausente: true });
+  const conocidas = filas.filter(o => !o.incons && o.rec != null && o.cargo != null);
+  const rec = conocidas.reduce((s, o) => s + o.rec, 0), cargo = conocidas.reduce((s, o) => s + o.cargo, 0);
+  return { ids, filas, conocidas: conocidas.length, pendientes: filas.length - conocidas.length, rec, cargo, total: rec + cargo };
+}
+function estadoOPRech_(detalle, o) {
+  if (o.ausente) return 'OP no localizada en REC_OPS';
+  if (o.incons) return 'Registro de OP inconsistente: revisar';
+  if (o.liqs.length > 1) return 'Aplicación por OP pendiente (varias liquidaciones)';
+  if (o.llaves.length === 1 && detalle.cohortes.get(o.llaves[0])?.exacta) return 'Conciliado por cohorte (no constancia individual)';
+  return 'Aplicación por OP pendiente';
+}
+function fmtCentavosRec_(n) { return n == null ? '—' : '$ ' + (n / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function perRecTxt_(p) { return p && /^\d{4}-\d{2}$/.test(p) ? p.slice(5) + '/' + p.slice(0, 4) : '—'; }
+
+function detalleOPRechazo_(d, epis, nro) {
+  const z = resumenOpsRech_(d, epis);
+  const cohKeys = [...new Set(z.filas.flatMap(o => o.llaves || []))].sort(), cohortes = cohKeys.map(k => d.cohortes.get(k)).filter(Boolean);
+  const porOP = id => d.porOP.get(id) || [];
+  const nrosOP = id => [...new Set(porOP(id).flatMap(e => [...e.nros.keys()]))].sort((a,b) => +a - +b);
+  const compartidas = z.filas.filter(o => nrosOP(o.id).length > 1);
+  let html = `<div class="note" style="margin:0 0 8px"><b>Detalle documental del rechazo N° ${esc(nro)}</b> · ${epis.length} episodio(s) · ${z.ids.length} OP únicas.<br>
+  <b>Total informado${z.pendientes ? ' parcial' : ''}: ${z.conocidas ? fmtCentavosRec_(z.total) : 'Pendiente'}</b> (recuperos listados ${z.conocidas ? fmtCentavosRec_(z.rec) : '—'} + cargos administrativos listados ${z.conocidas ? fmtCentavosRec_(z.cargo) : '—'}).${z.pendientes ? ' ' + z.pendientes + ' referencias sin monto verificable.' : ''}<br>
+  No hay constancia individual del descuento de estas OP en las fuentes cruzadas. Los importes son los informados por PAMI en sus listados.</div>`;
+  if (compartidas.length) html += `<p class="note"><b>${compartidas.length} OP compartida(s) / asociada(s) a más de un rechazo:</b> se muestran los vínculos documentales completos; no son sumables entre filas. Asignación del descuento individual pendiente. La tarjeta totaliza cada OP una única vez.</p>`;
+  if (epis.length > 1) html += `<div class="tw"><table><tr><th>Episodio informado</th><th>Período(s)</th><th>Prestador</th><th class="num">OP únicas</th><th class="num">Total listado</th></tr>
+  ${epis.map((e, j) => { const w = resumenOpsRech_(d, [e]); return `<tr><td>${j+1}</td><td>${esc(perRecTxt_(e.desde))}–${esc(perRecTxt_(e.hasta))}</td><td>${esc(e.prestador)}</td><td class="num">${w.ids.length}</td><td class="num">${w.conocidas ? fmtCentavosRec_(w.total) : 'Pendiente'}${w.pendientes ? ' (parcial)' : ''}</td></tr>`; }).join('')}</table></div><p class="note">Los subtotales por episodio son informativos; el consolidado superior elimina cualquier OP repetida.</p>`;
+  html += `<div class="tw"><table><tr><th>N° OP</th><th>Prestación</th><th>Liquidación(es) del listado</th><th>Prestador</th><th class="num">Recupero listado</th><th class="num">Cargo adm. listado</th><th class="num">Total listado</th><th>Estado del control</th></tr>
+  ${z.filas.map(o => {
+    const monto = !o.incons && o.rec != null && o.cargo != null, relacionados = nrosOP(o.id), referencias = [...new Set(porOP(o.id).flatMap(e => [...e.referencias.keys()]))].sort((a,b) => +a - +b);
+    return `<tr><td class="mono">${esc(o.id)}${relacionados.length > 1 ? `<br><span class="tag w">OP compartida</span><br><span class="note">Rechazos N° ${esc(relacionados.join(', '))}${referencias.length === 1 ? ' · referencia REC_RECH N° ' + esc(referencias[0]) : ''}</span>` : ''}</td><td>${esc(perRecTxt_(o.prest))}</td><td>${esc(o.liqs.map(perRecTxt_).join(' + ') || '—')}</td><td>${esc(o.prestador || '—')}</td><td class="num">${monto ? fmtCentavosRec_(o.rec) : '—'}</td><td class="num">${monto ? fmtCentavosRec_(o.cargo) : '—'}</td><td class="num">${monto ? '<b>' + fmtCentavosRec_(o.rec + o.cargo) + '</b>' : '—'}</td><td>${esc(estadoOPRech_(d, o))}</td></tr>`;
+  }).join('')}</table></div>`;
+  if (cohortes.length) html += `<h4 style="margin:12px 0 4px">Control agregado · cápita de internación (FAC_MOD)</h4><p class="note">Prestación y liquidación de la cohorte completa, incluyendo otras OP. El importe aplicado por FAC_MOD no se prorratea ni se atribuye a la OP individual. Una OP con varias liquidaciones no se asigna a cada una ni se duplica en las sumas.</p>
+    <div class="tw"><table><tr><th>Prestación</th><th>Liquidación</th><th class="num">Recupero listado¹</th><th class="num">Recupero liquidado</th><th class="num">Cargo listado¹</th><th class="num">Cargo liquidado</th><th>Control de cohorte</th></tr>
+    ${cohortes.map(c => `<tr><td>${esc(perRecTxt_(c.prest))}</td><td>${esc(perRecTxt_(c.liq))}</td><td class="num">${c.n ? fmtCentavosRec_(c.listRec) : '—'}</td><td class="num">${fmtCentavosRec_(c.realRec)}</td><td class="num">${c.n ? fmtCentavosRec_(c.listCargo) : '—'}</td><td class="num">${fmtCentavosRec_(c.realCargo)}</td><td>${c.exacta ? 'Coincidencia íntegra de ambos conceptos (no constancia individual)' : 'Aplicación por OP pendiente'}${c.multi ? ` · ${c.multi} OP con varias liquidaciones` : ''}${c.incons || c.realIncons ? ' · datos inconsistentes' : ''}</td></tr>`).join('')}</table></div><p class="note">¹ Suma de OP de la cohorte que informan una única liquidación. No incluye OP multi-liquidación o inconsistentes. Los importes de cada cohorte se muestran aquí una sola vez y no forman parte del total del listado del rechazo.</p>`;
+  return html;
+}
 function parseFact(h) {
   const liq = tablaObj(h.FAC_LIQ).map(r => ({ per: perYM(r.periodo_liq), grupo: r.grupo, imp: numF(r.importe) }));
   const fac = tablaObj(h.FAC_FACT).map(r => ({ fecha: String(r.fecha_envio).slice(0, 10), tipo: r.tipo, num: r.numero, imp: numF(r.importe), pago: String(r.fecha_pago || ''), deb: numF(r.debito), dc: r.es_capita_dc === 'SI' }));
@@ -1536,12 +1732,13 @@ function parseFact(h) {
   const rech = tablaObj(recRech).map(r => ({ tipo: r.tipo_fila, clas: r.clasificacion, nros: String(r.n_rechazo_guardia || '').split(',').map(s => s.trim()).filter(Boolean), fecha: String(r.fecha_rechazo || '').slice(0, 10),
     pac: String(r.paciente || ''), ben: String(r.beneficio || ''), motivo: String(r.motivo || ''), prest: String(r.prestador_que_interno || ''), meses: numF(r.meses_internado), desde: perYM(r.prestacion_desde || ''), hasta: perYM(r.prestacion_hasta || ''),
     op: String(r.op_inicial || ''), ops: String(r.ops || ''), monto: numF(r.monto_recupero), cargo: numF(r.cargo_adm), costo: numF(r.costo_total), liqs: String(r.liquidaciones || ''), nota: String(r.nota || '') }));
+  const detalleRechazos = construirDetalleRec_(h.REC_OPS, h.FAC_MOD, h.REC_RECH && h.REC_RECH.length > 1 ? h.REC_RECH : recRech, rawRech ? L.parseRechazos(rawRech) : []);
   const meta = {}; tablaObj(h.META).forEach(r => meta[r.clave] = r.valor);
   mod.forEach(r => r.esp = espDe(r));
   // Valor por N° de rechazo de guardia (el episodio puede reunir varios rechazos del mismo paciente)
   const porNro = {}; rech.filter(r => r.tipo === 'Con recupero').forEach(r => r.nros.forEach(n => porNro[n] = r));
   const sinNro = {}; rech.filter(r => r.tipo === 'Sin recupero').forEach(r => r.nros.forEach(n => sinNro[n] = r));
-  return { liq, fac, mod, lab, rech, meta, porNro, sinNro, os: parseOS(h), _raw: h };
+  return { liq, fac, mod, lab, rech, meta, porNro, sinNro, detalleRechazos, os: parseOS(h), _raw: h };
 }
 async function cargarFact() {
   if (FACT || !API || !SES) return;

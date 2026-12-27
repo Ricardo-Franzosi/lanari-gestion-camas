@@ -48,7 +48,7 @@ test('montos liquidados y OP vinculadas se muestran como universos separados', (
   const DATA={rechazos:L.parseRechazos([H, fila(1,'26/12/2026','Ejemplo Uno','11111111','','Rechazo conformado','Vigente')])};
   const FACT={liq:[{per:'2025-11',grupo:'Débito por recuperos',imp:-9000000},{per:'2026-11',grupo:'Débito por recuperos',imp:-17000000},{per:'2026-11',grupo:'Cargo adm. por rechazo',imp:-1000000}],porNro:{},sinNro:{}};
   const dic=render(DATA,{mes:'12',cat:'all'},FACT,L.fmt);
-  assert.match(dic,/sin OP conciliadas al corte/);
+  assert.match(dic,/sin OP con vínculo confirmado al corte/);
   assert.match(dic,/Sin dato<\/b><span>Débitos por recuperos/);
   assert.doesNotMatch(dic,/\$ 0\.0 M/);
   const all=render(DATA,{mes:'all',cat:'all'},FACT,L.fmt);
@@ -104,4 +104,60 @@ test('entrada directa a #rechazos inicia Facturación y actualiza al terminar, s
   const mapa=make(); mapa.route('mapa'); mapa.render(); assert.equal(mapa.calls(),0);
   mapa.route('rechazos'); mapa.render(); assert.equal(mapa.calls(),1);
   mapa.resolve({ok:true,hojas:{liq:[],porNro:{},sinNro:{}}}); await Promise.resolve();
+});
+
+function cargarLogicaOP() {
+  const start=html.indexOf('/* Detalle trazable: una OP');
+  const end=html.indexOf('function parseFact(h)',start);
+  const cbStart=html.indexOf('function tablaObj(rows)');
+  const cbEnd=html.indexOf('/* Módulos del nomenclador',cbStart);
+  return new Function('L','esc',html.slice(cbStart,cbEnd)+html.slice(start,end)+'\nreturn {construirDetalleRec_,resumenOpsRech_,estadoOPRech_,detalleOPRechazo_};')(L,s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])));
+}
+test('detalle rechazos: todos los episodios, OP únicas, vínculos compartidos y cohorte separada', () => {
+  const f=cargarLogicaOP();
+  const guardia=L.parseRechazos([H,
+    fila(1,'01/12/2026','Ejemplo Uno','11111111','1111111111/01','Rechazo conformado','Vigente'),
+    fila(2,'03/12/2026','Ejemplo Uno','11111111','1111111111/01','Rechazo conformado','Vigente'),
+    fila(3,'01/12/2026','Ejemplo Otro','22222222','2222222222/01','Rechazo conformado','Vigente'),
+    fila(4,'01/12/2026','Ejemplo Anulado','33333333','3333333333/01','Rechazo conformado','Anulado')
+  ]);
+  const HO=['op','beneficio','periodo_prest','prestador','monto_recupero','cargo_adm','liquidaciones'];
+  const HM=['periodo_liq','periodo_prest','grupo','modulo_cod','importe'];
+  const HR=['tipo_fila','clasificacion','n_rechazo_guardia','fecha_rechazo','paciente','beneficio','prestador_que_interno','prestacion_desde','prestacion_hasta','op_inicial','ops'];
+  const clas='Rechazo conformado (guardia 2026)';
+  const ops=[HO,['9000000001','1111111111','2026-11','Prestador A',100,5,'12/2026'],
+    ['9000000001','1111111111','2026-11','Prestador A',100,5,'12/2026'], // no duplica
+    ['9000000002','1111111111','2026-12','Prestador B',200,10,'12/2026+01/2027'],
+    ['9000000003','2222222222','2026-12','Prestador C',300,15,'01/2027'],
+    ['9000000004','3333333333','2026-12','Prestador D',400,20,'01/2027']];
+  const mod=[HM,['2026-12','2026-11','Débito por recuperos',69,-100],['2026-12','2026-11','Cargo adm. por rechazo',69,-5],['2026-12','2026-11','Débito por recuperos',5,-999], // no mezclar laboratorio
+    ['2027-01','2026-12','Débito por recuperos',69,-250],['2027-01','2026-12','Cargo adm. por rechazo',69,-15]];
+  const rech=[HR,['Con recupero',clas,'1, 2','2026-12-01','Ejemplo Uno','1111111111','Prestador A','11/2026','11/2026','9000000001','9000000001'],
+    ['Con recupero',clas,'1','2026-12-01','Ejemplo Uno','1111111111','Prestador B','12/2026','12/2026','9000000002','9000000002'],
+    ['Con recupero',clas,'99','2026-12-01','Ejemplo Otro','2222222222','Prestador C','12/2026','12/2026','9000000003','9000000003'], // N° desfasado: identidad+fecha
+    ['Con recupero',clas,'4','2026-12-01','Ejemplo Anulado','3333333333','Prestador D','12/2026','12/2026','9000000004','9000000004']];
+  const d=f.construirDetalleRec_(ops,mod,rech,guardia);
+  assert.equal(d.episodios.size,3); assert.equal(d.porNro.get('1').length,2); assert.equal(d.porNro.get('2').length,1);
+  assert.equal(d.porNro.get('3').length,1); assert.equal(d.porNro.has('4'),false); assert.equal(d.sinVinculo,1);
+  const z=f.resumenOpsRech_(d,d.episodios.values()); assert.equal(z.ids.length,3); assert.equal(z.total,63000);
+  assert.equal(f.resumenOpsRech_(d,d.porNro.get('1')).total,31500);
+  assert.equal(f.estadoOPRech_(d,d.ops.get('9000000001')),'Conciliado por cohorte (no constancia individual)');
+  assert.match(f.estadoOPRech_(d,d.ops.get('9000000002')),/varias liquidaciones/);
+  assert.equal(f.estadoOPRech_(d,d.ops.get('9000000003')),'Aplicación por OP pendiente');
+  assert.equal(d.cohortes.get('2026-12|2027-01').listRec,70000); // excluye la OP de dos liquidaciones
+  assert.equal(d.cohortes.get('2026-12|2027-01').exacta,false);
+  const v=f.detalleOPRechazo_(d,d.porNro.get('1'),'1');
+  assert.match(v,/OP compartida/); assert.match(v,/N° 1, 2/); assert.match(v,/no constancia individual/);
+  assert.match(v,/cápita de internación/); assert.match(v,/varias liquidaciones/);
+});
+test('no resolver OP duplicada con importes en conflicto ni imputar identidad ambigua', () => {
+  const f=cargarLogicaOP();
+  const HO=['op','periodo_prest','prestador','monto_recupero','cargo_adm','liquidaciones'];
+  const ops=[HO,['9000000001','2026-11','P',100,5,'12/2026'],['9000000001','2026-11','P',101,5,'12/2026']];
+  const HR=['tipo_fila','clasificacion','n_rechazo_guardia','fecha_rechazo','paciente','beneficio','ops'];
+  const guardia=L.parseRechazos([H,fila(1,'01/12/2026','Ejemplo Uno','11111111','1111111111/01','Rechazo conformado','Vigente')]);
+  const rech=[HR,['Con recupero','Rechazo conformado (guardia 2026)','1','2026-12-01','Ejemplo Uno','1111111111','9000000001 9000000002']];
+  const d=f.construirDetalleRec_(ops,[],rech,guardia), z=f.resumenOpsRech_(d,d.episodios.values());
+  assert.equal(z.pendientes,2); assert.equal(z.conocidas,0); assert.equal(z.ids.length,2); assert.equal(d.ops.get('9000000001').incons,true);
+  assert.match(f.estadoOPRech_(d,z.filas[0]),/inconsistente/); assert.match(f.estadoOPRech_(d,z.filas[1]),/no localizada/);
 });
