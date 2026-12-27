@@ -42,18 +42,21 @@ test('montos liquidados y OP vinculadas se muestran como universos separados', (
     "const MESES=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];",
     "const esc=s=>String(s??''); const catCol=()=>''; const countBy=(rs,f)=>Object.entries(rs.reduce((o,r)=>(o[f(r)]=(o[f(r)]||0)+1,o),{}));",
     "const fmtMM=n=>'$ '+(n/1e6).toFixed(1)+' M'; const fmtM=n=>String(n); const fmtN=n=>String(n);",
-    "const hbars=()=>''; const nm=()=>''; const factCargando=false; const factError=''; const API='api'; const SES={token:'t'};"
+    "const hbars=()=>''; const nm=()=>''; const factCargando=false; const factError=''; const API='api'; const SES={token:'t'}; const perRecTxt_=p=>p.slice(5)+'/'+p.slice(0,4);"
   ].join('\n');
   const render=new Function('DATA','RF','FACT','F',stub+html.slice(start,end)+'\nreturn vRech0();');
   const DATA={rechazos:L.parseRechazos([H, fila(1,'26/12/2026','Ejemplo Uno','11111111','','Rechazo conformado','Vigente')])};
   const FACT={liq:[{per:'2025-11',grupo:'Débito por recuperos',imp:-9000000},{per:'2026-11',grupo:'Débito por recuperos',imp:-17000000},{per:'2026-11',grupo:'Cargo adm. por rechazo',imp:-1000000}],porNro:{},sinNro:{}};
   const dic=render(DATA,{mes:'12',cat:'all'},FACT,L.fmt);
-  assert.match(dic,/sin OP con vínculo confirmado al corte/);
+  assert.match(dic,/Sin OP vinculada al corte 11\/2026/);
+  assert.match(dic,/Última liquidación PAMI publicada: 11\/2026/);
   assert.match(dic,/Sin dato<\/b><span>Débitos por recuperos/);
   assert.doesNotMatch(dic,/\$ 0\.0 M/);
   const all=render(DATA,{mes:'all',cat:'all'},FACT,L.fmt);
   assert.match(all,/\$ 17\.0 M<\/b><span>Débitos por recuperos/);
   assert.match(all,/\$ 1\.0 M<\/b><span>Cargos administrativos/);
+  assert.match(all,/\$ 18\.0 M<\/b><span>Total descontado/);
+  assert.doesNotMatch(all,/Importes informados en listados de recuperos vinculados/);
 });
 
 test('entrada directa a #rechazos inicia Facturación y actualiza al terminar, sin visitar otra pestaña', async () => {
@@ -72,7 +75,7 @@ test('entrada directa a #rechazos inicia Facturación y actualiza al terminar, s
     "const vMapa=()=>'', vMov=()=>'', vEspera=()=>'', vInd=()=>'', vSolicitud=()=>'', vEst=()=>'', vFact=()=>'', vOS=()=>'';",
     "const MESES=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']; const RF={mes:'all',cat:'all'};",
     "const esc=s=>String(s??''); const catCol=()=>''; const countBy=(rs,f)=>Object.entries(rs.reduce((o,r)=>(o[f(r)]=(o[f(r)]||0)+1,o),{})); const F=()=>'';",
-    "const fmtMM=n=>'$ '+(n/1e6).toFixed(1)+' M'; const fmtM=n=>String(n); const fmtN=n=>String(n); const hbars=()=>''; const nm=()=>'';",
+    "const fmtMM=n=>'$ '+(n/1e6).toFixed(1)+' M'; const fmtM=n=>String(n); const fmtN=n=>String(n); const hbars=()=>''; const nm=()=>''; const perRecTxt_=p=>p.slice(5)+'/'+p.slice(0,4);",
     "const api=()=>{calls++; return new Promise(r=>{resolver=r;});}; const parseFact=h=>h; const saveSes=()=>{}; const loginView=()=>{};"
   ].join('\n');
   const make=new Function(setup+'\n'+src+'\nreturn {render, html:()=>$("#main").innerHTML, calls:()=>calls, resolve:r=>resolver(r), route:v=>{route=v;}, retry:()=>{factError="";render();}};');
@@ -111,7 +114,7 @@ function cargarLogicaOP() {
   const end=html.indexOf('function parseFact(h)',start);
   const cbStart=html.indexOf('function tablaObj(rows)');
   const cbEnd=html.indexOf('/* Módulos del nomenclador',cbStart);
-  return new Function('L','esc',html.slice(cbStart,cbEnd)+html.slice(start,end)+'\nreturn {construirDetalleRec_,resumenOpsRech_,estadoOPRech_,detalleOPRechazo_};')(L,s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])));
+  return new Function('L','esc',html.slice(cbStart,cbEnd)+html.slice(start,end)+'\nreturn {construirDetalleRec_,resumenOpsRech_,aplicacionOPRech_,estadoOPRech_,detalleOPRechazo_};')(L,s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])));
 }
 test('detalle rechazos: todos los episodios, OP únicas, vínculos compartidos y cohorte separada', () => {
   const f=cargarLogicaOP();
@@ -141,14 +144,19 @@ test('detalle rechazos: todos los episodios, OP únicas, vínculos compartidos y
   assert.equal(d.porNro.get('3').length,1); assert.equal(d.porNro.has('4'),false); assert.equal(d.sinVinculo,1);
   const z=f.resumenOpsRech_(d,d.episodios.values()); assert.equal(z.ids.length,3); assert.equal(z.total,63000);
   assert.equal(f.resumenOpsRech_(d,d.porNro.get('1')).total,31500);
-  assert.equal(f.estadoOPRech_(d,d.ops.get('9000000001')),'Conciliado por cohorte (no constancia individual)');
+  assert.equal(f.estadoOPRech_(d,d.ops.get('9000000001')),'Conciliado por cohorte unívoca (sin comprobante OP individual)');
   assert.match(f.estadoOPRech_(d,d.ops.get('9000000002')),/varias liquidaciones/);
   assert.equal(f.estadoOPRech_(d,d.ops.get('9000000003')),'Aplicación por OP pendiente');
   assert.equal(d.cohortes.get('2026-12|2027-01').listRec,70000); // excluye la OP de dos liquidaciones
   assert.equal(d.cohortes.get('2026-12|2027-01').exacta,false);
-  const v=f.detalleOPRechazo_(d,d.porNro.get('1'),'1');
-  assert.match(v,/OP compartida/); assert.match(v,/N° 1, 2/); assert.match(v,/no constancia individual/);
+  const v=f.detalleOPRechazo_(d,d.porNro.get('1'),'1','2026-12');
+  assert.match(v,/OP compartida/); assert.match(v,/N° 1, 2/); assert.match(v,/sin comprobante OP individual/);
   assert.match(v,/cápita de internación/); assert.match(v,/varias liquidaciones/);
+  assert.match(v,/Recupero descontado por OP/); assert.match(v,/Cargo aplicado por OP/); assert.match(v,/No individualizado/);
+  assert.match(v,/Última liquidación PAMI publicada: 12\/2026/);
+  assert.equal(v.indexOf('9000000002') < v.indexOf('9000000001'),true); // última referencia más reciente primero
+  const u=f.aplicacionOPRech_(d,d.ops.get('9000000001')); assert.equal(u.univoca,true); assert.equal(u.rec,10000); assert.equal(u.cargo,500); assert.equal(u.ultimoUnivoco,'2026-12');
+  const p=f.aplicacionOPRech_(d,d.ops.get('9000000002')); assert.equal(p.univoca,false); assert.equal(p.rec,null); assert.equal(p.ultimaCohorte,'2027-01');
 });
 test('no resolver OP duplicada con importes en conflicto ni imputar identidad ambigua', () => {
   const f=cargarLogicaOP();
@@ -160,4 +168,17 @@ test('no resolver OP duplicada con importes en conflicto ni imputar identidad am
   const d=f.construirDetalleRec_(ops,[],rech,guardia), z=f.resumenOpsRech_(d,d.episodios.values());
   assert.equal(z.pendientes,2); assert.equal(z.conocidas,0); assert.equal(z.ids.length,2); assert.equal(d.ops.get('9000000001').incons,true);
   assert.match(f.estadoOPRech_(d,z.filas[0]),/inconsistente/); assert.match(f.estadoOPRech_(d,z.filas[1]),/no localizada/);
+});
+
+test('cohorte íntegra de múltiples OP no permite distinguir descuento individual', () => {
+  const f=cargarLogicaOP();
+  const HO=['op','periodo_prest','prestador','monto_recupero','cargo_adm','liquidaciones'];
+  const HM=['periodo_liq','periodo_prest','grupo','modulo_cod','importe'];
+  const ops=[HO,['9000000001','2026-09','P',100,5,'11/2026'],['9000000002','2026-09','P',200,10,'11/2026']];
+  const mod=[HM,['2026-11','2026-09','Débito por recuperos',69,-300],['2026-11','2026-09','Cargo adm. por rechazo',69,-15]];
+  const d=f.construirDetalleRec_(ops,mod,[],[]), c=d.cohortes.get('2026-09|2026-11');
+  assert.equal(c.exacta,true); assert.equal(c.n,2);
+  const a=f.aplicacionOPRech_(d,d.ops.get('9000000001'));
+  assert.equal(a.univoca,false); assert.equal(a.rec,null); assert.equal(a.cargo,null); assert.equal(a.ultimaCohorte,'2026-11');
+  assert.equal(f.estadoOPRech_(d,d.ops.get('9000000001')),'Coincide por cohorte (no individualizado)');
 });
